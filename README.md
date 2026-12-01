@@ -16,7 +16,7 @@ Phone Browser ──WebSocket──▶ Node.js Server ──UDP/OSC──▶ Any
 
 ## Quick Start
 
-Requires [Node.js](https://nodejs.org/) v18+.
+Requires [Node.js](https://nodejs.org/) v18.17+ (or v20.5+).
 
 ```bash
 cd server
@@ -26,13 +26,13 @@ npm start
 
 Open `http://<your-ip>:8080` on your phone (same Wi-Fi).
 
-> **iOS note:** Safari requires HTTPS for sensor access. Use `ngrok http 8080` to get a temporary HTTPS URL.
+> **iOS note:** Safari requires HTTPS for sensor access. Use `ngrok http 8080` to get a temporary HTTPS URL, open it on the phone, and leave **Server IP** empty so the app connects back through the same ngrok URL.
 
 ## Features
 
 - Gyroscope, accelerometer, rotation rate, shake detection
 - Configurable OSC prefix and send frequency (10–200ms)
-- 8 trigger pads with haptic feedback
+- 8 trigger pads with haptic feedback (where the browser supports vibration; not available on iOS Safari)
 - Real-time 3D orientation visualization
 - Lock mode for live performance
 - Responsive design with safe area support
@@ -49,6 +49,7 @@ All messages use a configurable prefix (default `/webgyro`):
 | `.../rotationRate` | alpha, beta, gamma |
 | `.../shake` | 0 or 1 |
 | `.../pad/1` ~ `.../pad/8` | 0 or 1 |
+| `.../client` | connection id (int), sent with every message |
 
 Each axis is also sent individually (e.g. `.../orientation/alpha`).
 
@@ -68,6 +69,9 @@ npm run dev  # verbose logging
 ## Project Structure
 
 ```
+├── index.html            ← Redirect to client/
+├── assets/
+│   └── preview.png
 ├── client/
 │   ├── index.html        ← Single-file PWA
 │   └── manifest.json
