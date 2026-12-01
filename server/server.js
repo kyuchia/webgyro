@@ -16,8 +16,32 @@ const MIME = {
 };
 
 const CLIENT_DIR = path.resolve(__dirname, "..", "client");
+const CLIENT_REAL = fs.realpathSync(CLIENT_DIR);
 
-const httpServer = http.createServer((req, res) => {
+const SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src https://fonts.gstatic.com",
+        "img-src 'self' data:",
+        "connect-src 'self' ws: wss:",
+        "manifest-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+        "frame-ancestors 'none'"
+    ].join("; ")
+};
+
+const httpServer = http.createServer({ connectionsCheckingInterval: 2000 }, (req, res) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { "Allow": "GET, HEAD" }); res.end("Method not allowed"); return;
+    }
     let url;
     try { url = decodeURIComponent(req.url.split("?")[0]); }
     catch { res.writeHead(400); res.end("Bad request"); return; }
@@ -27,17 +51,31 @@ const httpServer = http.createServer((req, res) => {
     if (!filePath.startsWith(CLIENT_DIR + path.sep)) {
         res.writeHead(403); res.end("Forbidden"); return;
     }
+    if (path.relative(CLIENT_DIR, filePath).split(path.sep).some((s) => s.startsWith("."))) {
+        res.writeHead(404); res.end("Not found"); return;
+    }
     const ext = path.extname(filePath).toLowerCase();
-    fs.readFile(filePath, (err, data) => {
-        if (err) { res.writeHead(404); res.end("Not found"); return; }
-        res.writeHead(200, { "Content-Type": MIME[ext] || "text/plain", "Cache-Control": "no-cache" });
-        res.end(data);
+    fs.realpath(filePath, (err, realPath) => {
+        if (err || !realPath.startsWith(CLIENT_REAL + path.sep)) {
+            res.writeHead(404); res.end("Not found"); return;
+        }
+        fs.readFile(realPath, (err, data) => {
+            if (err) { res.writeHead(404); res.end("Not found"); return; }
+            res.writeHead(200, { "Content-Type": MIME[ext] || "text/plain", "Cache-Control": "no-cache" });
+            res.end(data);
+        });
     });
 });
+httpServer.headersTimeout = 10000;
+httpServer.requestTimeout = 15000;
 
 const wss = new WSServer({ server: httpServer, maxPayload: 4096 });
 const oscClient = new OSCClient(OSC_HOST, OSC_PORT);
 let clientCount = 0;
+
+const MAX_CLIENTS = 32;
+const MAX_MSGS_PER_SEC = 250;
+const IDLE_TIMEOUT_MS = 60000;
 
 const PREFIX_RE = /^(\/[A-Za-z0-9_.\-]+)+$/;
 const DEFAULT_PREFIX = "/webgyro";
@@ -59,11 +97,35 @@ function sendVec(pfx, name, vals, keys) {
 }
 
 wss.on("connection", (ws, req) => {
+    ws.on("error", (e) => console.error(`  WebSocket error:`, e.message));
+    if (wss.clients.size > MAX_CLIENTS) {
+        console.warn(`Rejected connection: ${MAX_CLIENTS} clients already connected`);
+        ws.close(1013, "Server busy");
+        return;
+    }
+
     const id = ++clientCount;
-    const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress;
-    console.log(`Client #${id} connected from ${ip}`);
+    const fwd = req.headers["x-forwarded-for"];
+    console.log(`Client #${id} connected from ${req.socket.remoteAddress}` +
+        (fwd ? ` (X-Forwarded-For: ${String(fwd).slice(0, 100)})` : ""));
+
+    const idleTimer = setTimeout(() => ws.terminate(), IDLE_TIMEOUT_MS);
+    let windowStart = Date.now(), windowCount = 0, kicked = false;
 
     ws.on("message", (raw) => {
+        if (kicked) return;
+        idleTimer.refresh();
+        const now = Date.now();
+        if (now - windowStart >= 1000) { windowStart = now; windowCount = 0; }
+        if (++windowCount > MAX_MSGS_PER_SEC) {
+            if (windowCount > MAX_MSGS_PER_SEC * 4) {
+                kicked = true;
+                console.warn(`  [#${id}] Message flood, disconnecting`);
+                ws.terminate();
+            }
+            return;
+        }
+
         let msg;
         try { msg = JSON.parse(raw.toString()); }
         catch (e) {
@@ -110,8 +172,10 @@ wss.on("connection", (ws, req) => {
         }
     });
 
-    ws.on("close", () => console.log(`Client #${id} disconnected`));
-    ws.on("error", (e) => console.error(`  [#${id}] Error:`, e.message));
+    ws.on("close", () => {
+        clearTimeout(idleTimer);
+        console.log(`Client #${id} disconnected`);
+    });
 });
 
 httpServer.listen(WS_PORT, "0.0.0.0", () => {
