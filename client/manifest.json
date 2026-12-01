@@ -2,7 +2,7 @@
   "name": "WebGyro",
   "short_name": "WebGyro",
   "description": "Mobile sensor to OSC controller",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#080c18",

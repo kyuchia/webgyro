@@ -230,7 +230,8 @@ $('lockBtn').addEventListener('click', () => {
 // ══════════ OSC PREFIX LIVE UPDATE ══════════
 $('oscPrefix').addEventListener('input', updateOSC);
 function updateOSC() {
-    const p = $('oscPrefix').value.trim() || '/webgyro';
+    const raw = $('oscPrefix').value.trim() || '/webgyro';
+    const p = raw.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     $('oscPreview').innerHTML =
         `<strong>Sending</strong><br>` +
         `<span class="oa">${p}/orientation</span> {α, β, γ}<br>` +
@@ -238,7 +239,7 @@ function updateOSC() {
         `<span class="oa">${p}/rotationRate</span> {α, β, γ}<br>` +
         `<span class="oa">${p}/shake</span> {0 | 1}<br>` +
         `<span class="oa">${p}/pad/N</span> {0 | 1}`;
-    $('padOscLabel').textContent = p + '/pad/N';
+    $('padOscLabel').textContent = raw + '/pad/N';
 }
 
 // ══════════ HAPTIC FEEDBACK ══════════
@@ -292,10 +293,11 @@ async function start() {
 
     if (wsURL) {
         try {
-            ws = new WebSocket(wsURL);
-            ws.onopen = () => setStatus('live', 'Live');
-            ws.onerror = () => setStatus('err', 'Error');
-            ws.onclose = () => { if (isRunning) setStatus('err', 'Lost'); };
+            const sock = new WebSocket(wsURL);
+            let opened = false;
+            ws = sock;
+            sock.onopen = () => { opened = true; if (ws === sock) setStatus('live', 'Live'); };
+            sock.onclose = () => { if (ws === sock && isRunning) setStatus('err', opened ? 'Lost' : 'Error'); };
         } catch (e) { alert('Connection failed: ' + e.message); return; }
     } else {
         setStatus('live', 'Local');
@@ -312,8 +314,9 @@ async function start() {
 function stop() {
     stopSensors();
     if (sendInterval) { clearInterval(sendInterval); sendInterval = null; }
-    if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+    const sock = ws;
     ws = null;
+    if (sock && sock.readyState <= WebSocket.OPEN) sock.close();
     isRunning = false;
     $('startBtn').textContent = 'Start';
     $('startBtn').classList.remove('running');
@@ -329,10 +332,10 @@ function setStatus(cls, txt) {
 // ══════════ PERMISSIONS (iOS 13+) ══════════
 async function requestPermissions() {
     if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        try { const p = await DeviceOrientationEvent.requestPermission(); if (p !== 'granted') { alert('Orientation permission denied.'); return false; } } catch(e) { console.error(e); return false; }
+        try { const p = await DeviceOrientationEvent.requestPermission(); if (p !== 'granted') { alert('Orientation permission denied.'); return false; } } catch(e) { console.error(e); alert('Sensor permission request failed. Open the page over HTTPS.'); return false; }
     }
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
-        try { const p = await DeviceMotionEvent.requestPermission(); if (p !== 'granted') { alert('Motion permission denied.'); return false; } } catch(e) { console.error(e); return false; }
+        try { const p = await DeviceMotionEvent.requestPermission(); if (p !== 'granted') { alert('Motion permission denied.'); return false; } } catch(e) { console.error(e); alert('Sensor permission request failed. Open the page over HTTPS.'); return false; }
     }
     return true;
 }
@@ -367,6 +370,7 @@ function onMotion(e) {
 }
 
 function startSensors() {
+    lastAccMag = 0;
     window.addEventListener('deviceorientation', onOrientation, true);
     window.addEventListener('devicemotion', onMotion, true);
 }
@@ -378,7 +382,7 @@ function stopSensors() {
 // ══════════ SEND DATA ══════════
 function sendData() {
     const prefix = $('oscPrefix').value.trim() || '/webgyro';
-    const msg = { prefix, ts: Date.now() };
+    const msg = { prefix };
 
     if ($('tOrientation').checked) {
         msg.orientation = { alpha: R(S.orientation.alpha), beta: R(S.orientation.beta), gamma: R(S.orientation.gamma) };
@@ -420,7 +424,7 @@ document.querySelectorAll('.pad-btn').forEach(p => {
         if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 
         const r = p.getBoundingClientRect();
-        const tc = e.touches ? e.touches[0] : e;
+        const tc = e.changedTouches ? e.changedTouches[0] : e;
         const x = tc.clientX - r.left, y = tc.clientY - r.top;
         const sz = Math.max(r.width, r.height) * 2.5;
         const rp = document.createElement('div');
@@ -430,6 +434,7 @@ document.querySelectorAll('.pad-btn').forEach(p => {
         rp.addEventListener('animationend', () => rp.remove());
     }
     function release() {
+        if (!p.classList.contains('pressed')) return;
         p.classList.remove('pressed');
         const padId = p.dataset.pad;
         const prefix = $('oscPrefix').value.trim() || '/webgyro';
